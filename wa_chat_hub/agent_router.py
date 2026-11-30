@@ -131,6 +131,30 @@ def apply_intent_route(route: AgentRoute, decision: Any) -> AgentRoute:
     intent_name = str(getattr(decision, "intent", "") or "").strip()
     definition = load_active_intents().get(intent_name)
     route.requires_patient_data = bool(definition and definition.requires_patient_data)
+    routing_policy = route.policy_bundle.section("party_routing_policy")
+    patient_party_types = {
+        value for value in (
+            _configured_party_type(route.policy_bundle, "Patient"),
+            str(routing_policy.get("ambiguous_patient_party_type") or "").strip(),
+        ) if value
+    }
+    if (
+        route.requires_patient_data
+        and not route.patient
+        and route.party_type not in patient_party_types
+    ):
+        # Intent classification cannot turn a lead's report upload or enquiry
+        # into a patient identity challenge. Use the normal account configuration;
+        # patient-record endpoints still enforce their linked-patient guards.
+        route.requires_patient_data = False
+        route.intent_route = None
+        route.ai_workflow = None
+        route.preferred_mcp_tool = None
+        route.blocked_reply = ""
+        route.blocked_replies = {}
+        _apply_channel_default(route)
+        route.routing_reason = "non_patient:channel_default"
+        return route
     configured = (
         resolve_intent_route(
             definition,

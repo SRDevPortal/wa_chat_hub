@@ -135,15 +135,32 @@ def append_multilingual_instructions(
     history: Optional[List[Dict[str, Any]]] = None,
     channel_account: str | None = None,
 ) -> str:
-    config = _language_policy(channel_account)
-    policy_text = (custom_policy or "").strip() or str(config.get("prompt_policy") or "").strip()
-    language = resolve_language_from_history(
-        customer_text, history, channel_account=channel_account, policy=config
-    )
-    blocks = [system_prompt]
+    """Prefer saved prompt policies; bundle instructions are only a fallback.
+
+    Language rules can be embedded in arbitrary agent/channel prompt prose, so
+    do not try to detect them using keywords. State the fallback scope explicitly.
+    Never append a detector instruction alongside an explicit language policy.
+    """
+    policy_text = (custom_policy or "").strip()
     if policy_text:
-        blocks.append(policy_text)
-    hint = str(language.get("reply_instruction") or "").strip()
-    if hint:
-        blocks.append(hint)
-    return "\n\n".join(block for block in blocks if str(block or "").strip())
+        return "\n\n".join(block for block in (system_prompt, policy_text) if block.strip())
+
+    config = _language_policy(channel_account)
+    fallback = str(config.get("prompt_policy") or "").strip()
+    if not fallback:
+        language = resolve_language_from_history(
+            customer_text, history, channel_account=channel_account, policy=config
+        )
+        fallback = str(language.get("reply_instruction") or "").strip()
+    if not fallback:
+        return system_prompt
+
+    fallback_block = (
+        "FALLBACK LANGUAGE POLICY:\n"
+        "Apply the following only when the active agent/channel system instructions "
+        "do not already define a language policy. The active prompt's language rules "
+        "take precedence; this fallback must not override them.\n"
+        f"{fallback}\n"
+        "END FALLBACK LANGUAGE POLICY"
+    )
+    return "\n\n".join(block for block in (system_prompt, fallback_block) if block.strip())

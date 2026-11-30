@@ -508,7 +508,8 @@ def process_message(message_id, skip_batch_wait: bool = False):
         f"{system_prompt}\n\n"
         "ROUTING DECISION (advisory; all identity, confirmation, and MCP allowlist rules still apply):\n"
         f"intent={intent_decision.intent}; confidence={intent_decision.confidence:.2f}; "
-        f"requires_patient_data={1 if intent_decision.requires_patient_data else 0}; "
+        f"requires_patient_data={1 if route.requires_patient_data else 0}; "
+        f"party_type={route.party_type}; patient_access_allowed={1 if route.patient_access_allowed else 0}; "
         f"missing_fields={','.join(intent_decision.missing_fields) or 'none'}. "
         "If intent is unclear, ask exactly one concise clarification question. "
         "Never claim that a write action completed unless the server returned success."
@@ -562,6 +563,7 @@ def process_message(message_id, skip_batch_wait: bool = False):
             if kb_blocks:
                 system_prompt = f"{system_prompt}\n\n" + "\n\n".join(kb_blocks)
 
+    # Saved prompt language rules take priority; bundle rules are fallback only.
     multilingual_policy = get_multilingual_policy(prompt_config, settings)
     system_prompt = append_multilingual_instructions(
         system_prompt,

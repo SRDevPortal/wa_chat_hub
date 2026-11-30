@@ -15,6 +15,14 @@ workflows continue to apply. Patient-record endpoints still enforce that the
 requested Patient is the one linked to the conversation.
 
 Numbers without a Patient match continue through the existing customer/lead flow.
+Protected intent labels do not send leads, customers, or unknown contacts into a
+patient-verification reply. These contacts use the channel's normal prompt and
+account tools, with no protected intent workflow or preferred patient tool. The
+reply model receives the effective route's data requirement and access status;
+patient-record endpoints still reject missing and cross-patient links. Explicit
+Patient routes with missing, unverified, or ambiguous links remain restricted.
+Patient and ambiguous-party labels come from the assigned policy; this boundary
+does not depend on a literal party label, agent name, phone number, or report phrase.
 A stale Lead link cannot hide a newly created Patient. Unexpected duplicate matches
 remain `Ambiguous`, without selecting a Patient or introducing a human-handoff job.
 
@@ -73,3 +81,26 @@ Department Profile, and Policy Bundle prompts. Runtime code uses their text as
 configured and supplies the registered name as JSON data only. Migrations do not
 rewrite the saved patient-care prompt or policy reply templates. Configure these
 prompts on each destination site when deploying; the local prompt edits are database settings.
+
+## Routing regression verification (2026-11-25)
+
+Pulled `origin/develop` with `--ff-only`; it was already current at `fc36056`.
+The fix and tests remain local and have not been deployed to the live site.
+
+109 focused tests passed across routing, automatic patient matching, identity,
+prompt isolation, tool permissions, patient names, and setup migration. The routing
+matrix includes 24 combinations of Patient/CRM Lead references, custom identity
+status labels, renamed care profiles, and public/report/shipment intents. Separate
+message-processing tests follow the three-report upload through model invocation
+and mocked delivery, checking the chosen prompt, attachment context, patient link,
+and tool allowlist. No customer messages or external model calls are made by these
+regression tests.
+
+Full discovery with initialized Frappe context ran 479 tests: 1 failure, 22 errors,
+and 7 skips. A clean `origin/develop` worktree reproduced the same failing/error
+test IDs (473 tests before the six added regression methods). The blockers are
+21 database/context setup errors, a stale lead-scoring test that patches the absent
+`with_db_lock_retry`, and a workflow-default assertion expecting `customer_address`
+where the configured first collection field is `customer_name`. Full-suite success
+is therefore not claimed. Raw logs and JSON summaries are in the workspace under
+`frappe-bench/test-results/wa-routing-20261125-bk2s0jm1/`.

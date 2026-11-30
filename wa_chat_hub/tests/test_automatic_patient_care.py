@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 
 import frappe
 
-from wa_chat_hub.agent_router import AgentRoute, apply_intent_route, persist_agent_route
+from wa_chat_hub.agent_router import AgentRoute, apply_intent_route, persist_agent_route, resolve_agent_route
 from wa_chat_hub.ai.configuration import IntentDefinition, IntentRouteDefinition, resolve_intent_route
 from wa_chat_hub.identity import reconcile_conversation_identity, refresh_changed_contact_phone
 from wa_chat_hub.mcp.patient_records import _verified_patient
@@ -18,6 +18,154 @@ from wa_chat_hub.tests.policy_fixtures import TEST_POLICY
 
 
 class TestAutomaticPatientCare(TestCase):
+    def test_patient_and_crm_references_select_separate_configured_prompts(self):
+        from wa_chat_hub.api.ai_bot import _build_reply_system_prompt
+
+        policy = replace(TEST_POLICY, sections={
+            **TEST_POLICY.sections,
+            "identity_policy": {**TEST_POLICY.section("identity_policy"), "statuses": {
+                "matched": "Auto Linked", "verified": "Confirmed", "ambiguous": "Multiple",
+            }},
+            "party_routing_policy": {
+                "party_type_by_reference_doctype": {"Patient": "Care Recipient", "CRM Lead": "Prospect"},
+                "agent_type_by_party_status": {
+                    "Care Recipient": {"Auto Linked": "Patient", "Confirmed": "Patient"},
+                    "Prospect": {"default": "General"},
+                },
+            },
+        })
+        intents = {
+            name: IntentDefinition(name=name, label=name, description=name, requires_patient_data=protected)
+            for name, protected in (("greeting", False), ("reports", True), ("shipment", True))
+        }
+        config = SimpleNamespace(system_prompt="Configured lead intake", medical_guardrail_policy="", escalation_policy="")
+        rows = [
+            frappe._dict(name="Configured Public", data_scope="Public", target_type="Channel Account Default"),
+            frappe._dict(name="Old Protected Fallback", data_scope="Protected", blocked_reply="Old identity challenge"),
+        ]
+        for agent_name in ("Renal Care", "Renamed Care Profile"):
+            for reference, party in (("Patient", "Care Recipient"), ("CRM Lead", "Prospect")):
+                for status in ("Auto Linked", "Confirmed"):
+                    for intent in intents.values():
+                        with self.subTest(agent=agent_name, reference=reference, status=status, intent=intent.name):
+                            agent = frappe._dict(
+                                name=agent_name, agent_type="Patient", system_prompt="Configured care instructions",
+                                medical_guardrail_policy="", escalation_policy="", auto_reply_mode="Draft + Approval",
+                                max_tool_calls=2, allowed_tools=[frappe._dict(mcp_tool="care_records", is_active=1)],
+                            )
+                            convo = SimpleNamespace(
+                                linked_reference_doctype=reference, linked_reference_name="REF-1",
+                                linked_patient="REF-1" if reference == "Patient" else None,
+                                linked_crm_lead="REF-1" if reference == "CRM Lead" else None,
+                                identity_status=status, channel_account="Configured Account",
+                            )
+                            with (
+                                patch("wa_chat_hub.agent_router.get_channel_policy", return_value=policy),
+                                patch("wa_chat_hub.agent_router._default_agent", side_effect=lambda kind: agent if kind == "Patient" else None),
+                                patch("wa_chat_hub.agent_router._department_profile", return_value=None),
+                                patch("wa_chat_hub.ai.configuration.load_active_intents", return_value=intents),
+                                patch("wa_chat_hub.ai.configuration._doctype_available", return_value=True),
+                                patch("wa_chat_hub.ai.configuration.safe_ai_get_all", return_value=rows),
+                            ):
+                                route = apply_intent_route(resolve_agent_route(convo), SimpleNamespace(intent=intent.name))
+                                prompt = _build_reply_system_prompt(route, config)
+                            self.assertEqual(route.party_type, party)
+                            self.assertEqual(route.blocked_reply, "")
+                            if reference == "Patient":
+                                self.assertEqual(route.agent_profile, agent_name)
+                                self.assertIn("Configured care instructions", prompt)
+                                self.assertNotIn(config.system_prompt, prompt)
+                                self.assertTrue(route.patient_access_allowed)
+                                self.assertEqual(route.allowed_tool_names, {"care_records"})
+                            else:
+                                self.assertIsNone(route.agent_profile)
+                                self.assertIn(config.system_prompt, prompt)
+                                self.assertNotIn("Configured care instructions", prompt)
+                                self.assertFalse(route.patient_access_allowed)
+                                self.assertFalse(route.requires_patient_data)
+                                self.assertEqual(route.allowed_tool_names, set())
+
+    def test_protected_intents_keep_non_patients_in_channel_flow(self):
+        definition = IntentDefinition(
+            name="patient_record_request", label="Patient Record Request",
+            description="Stored reports", requires_patient_data=True,
+        )
+        for party_type in ("Lead", "Customer", "Unknown"):
+            for status in ("Matched", "Unverified", "Ambiguous"):
+                with (
+                    self.subTest(party_type=party_type, status=status),
+                    patch("wa_chat_hub.ai.configuration.load_active_intents", return_value={definition.name: definition}),
+                    patch("wa_chat_hub.ai.configuration.resolve_intent_route") as resolve,
+                ):
+                    route = AgentRoute(
+                        party_type=party_type, identity_status=status, policy_bundle=TEST_POLICY,
+                        agent_profile="Old Profile", allowed_tool_names={"patient_records"},
+                        ai_workflow="Old Protected Workflow", preferred_mcp_tool="patient_records",
+                        intent_route="Protected Safe Default", blocked_reply="Verify identity",
+                        blocked_replies={"en": "Verify identity"},
+                    )
+                    result = apply_intent_route(route, SimpleNamespace(intent=definition.name))
+                    self.assertEqual(result.routing_reason, "non_patient:channel_default")
+                    self.assertEqual(result.party_type, party_type)
+                    self.assertFalse(result.requires_patient_data)
+                    self.assertFalse(result.patient_access_allowed)
+                    self.assertIsNone(result.agent_profile)
+                    self.assertIsNone(result.intent_route)
+                    self.assertIsNone(result.ai_workflow)
+                    self.assertIsNone(result.preferred_mcp_tool)
+                    self.assertEqual(result.allowed_tool_names, set())
+                    self.assertEqual(result.blocked_reply, "")
+                    self.assertEqual(result.blocked_replies, {})
+                    resolve.assert_not_called()
+
+    def test_protected_intent_keeps_matched_patient_care_and_tool_selection(self):
+        definition = IntentDefinition(
+            name="patient_record_request", label="Patient Record Request",
+            description="Stored reports", requires_patient_data=True,
+        )
+        route = AgentRoute(
+            patient="PAT-1", party_type="Patient", identity_status="Matched",
+            agent_profile="Patient Care Agent", agent_type="Patient",
+            allowed_tool_names={"patient_records"}, policy_bundle=TEST_POLICY,
+        )
+        with (
+            patch("wa_chat_hub.ai.configuration.load_active_intents", return_value={definition.name: definition}),
+            patch("wa_chat_hub.ai.configuration.resolve_intent_route", return_value=IntentRouteDefinition(
+                name="Patient Records", preferred_mcp_tool="patient_records", blocked_reply="Verify identity",
+            )),
+        ):
+            result = apply_intent_route(route, SimpleNamespace(intent=definition.name))
+        self.assertEqual(result.agent_profile, "Patient Care Agent")
+        self.assertEqual(result.preferred_mcp_tool, "patient_records")
+        self.assertTrue(result.requires_patient_data)
+        self.assertTrue(result.patient_access_allowed)
+        self.assertEqual(result.blocked_reply, "")
+
+    def test_patient_boundary_uses_configured_party_names(self):
+        policy = replace(TEST_POLICY, sections={**TEST_POLICY.sections, "party_routing_policy": {
+            **TEST_POLICY.section("party_routing_policy"),
+            "party_type_by_reference_doctype": {"Patient": "Care Recipient", "CRM Lead": "Patient"},
+            "ambiguous_patient_party_type": "Multiple Matches",
+        }})
+        definition = IntentDefinition(
+            name="records", label="Records", description="Stored reports", requires_patient_data=True,
+        )
+        for party, blocked in (("Patient", False), ("Care Recipient", True), ("Multiple Matches", True)):
+            with (
+                self.subTest(party=party),
+                patch("wa_chat_hub.ai.configuration.load_active_intents", return_value={definition.name: definition}),
+                patch("wa_chat_hub.ai.configuration.resolve_intent_route", return_value=IntentRouteDefinition(
+                    name="Configured Protected Route", blocked_reply="Configured missing-link response",
+                )),
+            ):
+                route = apply_intent_route(
+                    AgentRoute(party_type=party, identity_status="Unverified", policy_bundle=policy),
+                    SimpleNamespace(intent=definition.name),
+                )
+            self.assertEqual(route.requires_patient_data, blocked)
+            self.assertEqual(bool(route.blocked_reply), blocked)
+            self.assertFalse(route.patient_access_allowed)
+
     def test_matched_patient_stays_with_care_agent_for_greetings(self):
         route = AgentRoute(
             patient="PAT-1", party_type="Patient", identity_status="Matched",

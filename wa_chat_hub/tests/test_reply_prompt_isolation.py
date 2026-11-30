@@ -38,6 +38,34 @@ class TestReplyPromptIsolation(TestCase):
         self.assertNotIn(CONVERSATION_MEMORY_POLICY, prompt)
         read.assert_not_called()
 
+    def test_agent_and_channel_language_policy_reaches_provider_without_detector_hint(self):
+        custom = "Keep the established language; change only on explicit request."
+        self.config.multilingual_reply_policy = custom
+        settings = SimpleNamespace(enable_multilingual_replies=1)
+        for route in (self.route, AgentRoute()):
+            with (
+                self.subTest(agent_profile=route.agent_profile),
+                patch("wa_chat_hub.ai.language._language_policy") as bundle,
+                patch.object(ai_bot, "provider_endpoint", return_value="https://example.invalid/v1"),
+                patch.object(ai_bot, "provider_timeout", return_value=20),
+                patch.object(ai_bot, "call_openai_format", return_value="Unsent reply") as send,
+            ):
+                system = ai_bot._build_reply_system_prompt(route, self.config)
+                prompt = ai_bot.append_multilingual_instructions(
+                    system, "OK", custom_policy=ai_bot.get_multilingual_policy(self.config, settings),
+                    channel_account="ACCOUNT-1",
+                )
+                ai_bot.call_provider(
+                    SimpleNamespace(provider_type="OpenAI"), prompt, [], latest_user_text="OK",
+                )
+                messages = send.call_args.args[1]
+                self.assertEqual(messages[0]["content"], system + "\n\n" + custom)
+                self.assertEqual(messages[-1]["content"], "OK")
+                self.assertNotIn("Reply in English.", messages[0]["content"])
+                if route.agent_profile:
+                    self.assertNotIn(self.config.system_prompt, messages[0]["content"])
+                bundle.assert_not_called()
+
     def test_missing_patient_profile_cannot_fall_back_to_lead(self):
         self.route.agent_profile = None
         self.assertEqual(ai_bot._build_reply_system_prompt(self.route, self.config), "")
