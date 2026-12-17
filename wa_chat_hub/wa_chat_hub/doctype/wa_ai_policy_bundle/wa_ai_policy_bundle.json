@@ -19,7 +19,27 @@
   "media_policy",
   "provider_policy",
   "runtime_policy",
-  "permission_policy"
+  "permission_policy",
+  "junk_monitoring_section",
+  "junk_enabled",
+  "junk_history_limit",
+  "junk_rules",
+  "junk_examples",
+  "junk_exclusions",
+  "junk_status",
+  "junk_update_disposition",
+  "junk_disposition_field",
+  "junk_disposition_value",
+  "junk_advanced_section",
+  "junk_min_messages",
+  "junk_confidence",
+  "junk_delay_seconds",
+  "junk_timeout_seconds",
+  "junk_retry_limit",
+  "junk_notice_no_expiry",
+  "junk_notice_hours",
+  "junk_enabled_since",
+  "junk_revision"
  ],
  "fields": [
   {
@@ -122,11 +142,158 @@
    "fieldtype": "Code",
    "label": "Permission Policy",
    "options": "JSON"
+  },
+  {
+   "fieldname": "junk_monitoring_section",
+   "label": "Junk Lead Monitoring",
+   "fieldtype": "Section Break"
+  },
+  {
+   "fieldname": "junk_enabled",
+   "label": "Enable junk monitoring",
+   "fieldtype": "Check",
+   "default": "0",
+   "description": "Only leads created after enabling this process are eligible. Disabling stops pending checks; normal chat behavior continues."
+  },
+  {
+   "fieldname": "junk_rules",
+   "label": "What counts as a junk lead?",
+   "fieldtype": "Long Text",
+   "description": "Describe the intent that makes a lead junk. The AI reads the conversation; a keyword alone does not trigger a change.",
+   "depends_on": "eval:doc.junk_enabled"
+  },
+  {
+   "fieldname": "junk_examples",
+   "label": "Examples of junk",
+   "fieldtype": "Long Text",
+   "description": "Optional examples of messages or conversations that should count as junk.",
+   "depends_on": "eval:doc.junk_enabled"
+  },
+  {
+   "fieldname": "junk_exclusions",
+   "label": "Do not mark as junk",
+   "fieldtype": "Long Text",
+   "description": "Optional exceptions. These take priority over your junk rules.",
+   "depends_on": "eval:doc.junk_enabled"
+  },
+  {
+   "fieldname": "junk_status",
+   "label": "Status when junk is detected",
+   "fieldtype": "Link",
+   "options": "CRM Lead Status",
+   "depends_on": "eval:doc.junk_enabled"
+  },
+  {
+   "fieldname": "junk_disposition_field",
+   "label": "Lead disposition field",
+   "fieldtype": "Autocomplete",
+   "description": "Choose the existing CRM Lead field your company uses for disposition. Only editable Data, Select or Link fields are supported.",
+   "depends_on": "eval:doc.junk_enabled && doc.junk_update_disposition"
+  },
+  {
+   "fieldname": "junk_disposition_value",
+   "label": "Disposition value",
+   "fieldtype": "Autocomplete",
+   "depends_on": "eval:doc.junk_enabled && doc.junk_update_disposition"
+  },
+  {
+   "fieldname": "junk_history_limit",
+   "label": "Messages to check",
+   "fieldtype": "Int",
+   "default": "10",
+   "description": "Maximum recent messages per conversation, including replies. No full-history scan.",
+   "depends_on": "eval:doc.junk_enabled"
+  },
+  {
+   "fieldname": "junk_min_messages",
+   "label": "Minimum customer messages before checking",
+   "fieldtype": "Int",
+   "default": "3",
+   "depends_on": "eval:doc.junk_enabled"
+  },
+  {
+   "fieldname": "junk_confidence",
+   "label": "Confidence threshold (0-1)",
+   "fieldtype": "Float",
+   "default": "0.9",
+   "precision": "2",
+   "depends_on": "eval:doc.junk_enabled"
+  },
+  {
+   "fieldname": "junk_advanced_section",
+   "label": "Advanced",
+   "fieldtype": "Section Break",
+   "collapsible": 1,
+   "depends_on": "eval:doc.junk_enabled"
+  },
+  {
+   "fieldname": "junk_delay_seconds",
+   "label": "Batch wait (seconds)",
+   "fieldtype": "Int",
+   "default": "2",
+   "description": "Briefly group messages that arrive together. Zero checks immediately in the background.",
+   "depends_on": "eval:doc.junk_enabled"
+  },
+  {
+   "fieldname": "junk_timeout_seconds",
+   "label": "AI request timeout (seconds)",
+   "fieldtype": "Int",
+   "default": "15",
+   "description": "If the AI takes longer, leave the lead unchanged.",
+   "depends_on": "eval:doc.junk_enabled"
+  },
+  {
+   "fieldname": "junk_retry_limit",
+   "label": "Extra attempts after a temporary AI error",
+   "fieldtype": "Int",
+   "default": "0",
+   "description": "Zero makes one attempt. Failed checks never mark a lead as junk.",
+   "depends_on": "eval:doc.junk_enabled"
+  },
+  {
+   "fieldname": "junk_notice_no_expiry",
+   "label": "Keep AI change notice indefinitely",
+   "fieldtype": "Check",
+   "default": "0",
+   "depends_on": "eval:doc.junk_enabled",
+   "description": "New notices have no time limit. Changing the saved outcome hides the notice. Clearing Redis removes it."
+  },
+  {
+   "fieldname": "junk_notice_hours",
+   "label": "Show AI change notice for (hours)",
+   "fieldtype": "Int",
+   "default": "24",
+   "description": "Show the notice below Status for 1 to 168 hours after the AI update.",
+   "depends_on": "eval:doc.junk_enabled && !doc.junk_notice_no_expiry"
+  },
+  {
+   "fieldname": "junk_enabled_since",
+   "label": "Monitoring enabled internally at",
+   "fieldtype": "Datetime",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "junk_revision",
+   "label": "Monitoring configuration revision",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "junk_update_disposition",
+   "label": "Update lead disposition",
+   "fieldtype": "Check",
+   "default": "0",
+   "depends_on": "eval:doc.junk_enabled",
+   "description": "When off, leave the existing lead disposition unchanged."
   }
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-08-05 00:00:00.000000",
+ "modified": "2026-12-17 17:22:06.376498",
  "modified_by": "Administrator",
  "module": "WA Chat Hub",
  "name": "WA AI Policy Bundle",

@@ -6,7 +6,7 @@ app_email = "admin@example.com"
 app_license = "MIT"
 
 app_include_css = ["/assets/wa_chat_hub/css/wa_chat_hub.css"]
-app_include_js = ["/assets/wa_chat_hub/js/remote_attachment_links.js"]
+app_include_js = ["/assets/wa_chat_hub/js/remote_attachment_links.js", "/assets/wa_chat_hub/js/junk_lead_notice.js?v=49ac43c9c90b"]
 
 after_install = [
     "wa_chat_hub.security.ensure_default_ai_doctype_permissions",
@@ -53,6 +53,7 @@ doc_events = {
         "after_insert": [
             "wa_chat_hub.api.ai_bot.on_message_received",
             "wa_chat_hub.lead_ai.on_chat_message_after_insert",
+            "wa_chat_hub.ai.junk_monitor.on_message_insert",
         ],
     },
     "Patient": {
@@ -110,7 +111,7 @@ override_whitelisted_methods.update({
 })
 
 # Native v1/v2 Conversation GET only; framework permissions run before projection.
-after_request = ["wa_chat_hub.rest_privacy.protect_conversation_read"]
+after_request = ["wa_chat_hub.rest_privacy.protect_conversation_read", "wa_chat_hub.junk_notice.include_crm_notice"]
 
 # Preserve existing export adapters; mask only reviewed chat document downloads.
 override_whitelisted_methods.update({

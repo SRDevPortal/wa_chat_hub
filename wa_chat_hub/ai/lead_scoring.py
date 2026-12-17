@@ -138,6 +138,7 @@ def sync_to_linked_lead(conversation: str, result: ScoreResult | None = None) ->
     meta = frappe.get_meta(target_dt)
     updates = {}
     if meta.has_field("lead_score"):
+        _keep_configured_junk_score_zero(convo, crm_lead, result)
         updates["lead_score"] = result.lead_score
     if meta.has_field("lead_lan"):
         updates["lead_lan"] = result.lead_lan
@@ -155,6 +156,30 @@ def sync_to_linked_lead(conversation: str, result: ScoreResult | None = None) ->
         f"UPDATE `tabCRM Lead` SET {assignments} WHERE name=%s AND ({changed})",
         (*values, crm_lead, *values),
     )
+
+
+
+def _keep_configured_junk_score_zero(convo, crm_lead, result):
+    """Keep eligible leads in the configured junk status at zero on later scoring.
+
+    No durable classification flag is needed. A disabled monitor, a changed status,
+    or a lead predating activation retains the existing scoring behavior.
+    """
+    from wa_chat_hub.ai.junk_settings import config_for_account
+    from wa_chat_hub.ai.junk_monitor import eligible
+
+    config = config_for_account(convo.channel_account)
+    if not config:
+        return
+    # A current locking read prevents an older score overwriting a committed junk
+    # update; the scoring job already holds the conversation lock before this lock.
+    lead = frappe.db.get_value("CRM Lead", crm_lead, ["status", "creation"], as_dict=True, for_update=True)
+    if not eligible(lead, config) or lead.status != config.junk_status:
+        return
+    result.lead_score = 0
+    bundle = get_conversation_policy(convo)
+    policy = bundle.section("lead_scoring_policy") if bundle else {}
+    result.lead_temperature = temperature(0, policy)
 
 
 def _policy_score(convo, history: List[Dict], *, bundle=None) -> ScoreResult:

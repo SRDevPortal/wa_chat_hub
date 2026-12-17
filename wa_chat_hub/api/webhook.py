@@ -545,7 +545,8 @@ def _match_interakt_channels_by_signature(account_names: list, raw_body: bytes) 
     matched = []
     for name in account_names:
         account = safe_ai_get_doc("Chat Channel Account", name)
-        secret = account.get_password("interakt_webhook_secret")
+        # An incomplete account must not block signature matching for other accounts.
+        secret = account.get_password("interakt_webhook_secret", raise_exception=False)
         if secret and _interakt_signature_matches(secret, raw_body, received):
             matched.append(name)
     return matched

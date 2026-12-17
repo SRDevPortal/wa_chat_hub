@@ -15,6 +15,8 @@ from wa_chat_hub.policy import (
 
 class WAAIPolicyBundle(Document):
     def validate(self) -> None:
+        from wa_chat_hub.ai.junk_settings import validate_settings
+        validate_settings(self)
         serialized_size = 0
         for fieldname in POLICY_SECTION_FIELDS:
             value = parse_policy_object(self.get(fieldname), fieldname=fieldname)
@@ -37,6 +39,12 @@ class WAAIPolicyBundle(Document):
 
     def on_update(self) -> None:
         invalidate_policy_cache(self.name)
+        from wa_chat_hub.ai.junk_settings import invalidate
+        invalidate()
+        frappe.db.after_commit.add(invalidate)
 
     def on_trash(self) -> None:
         invalidate_policy_cache(self.name)
+        from wa_chat_hub.ai.junk_settings import invalidate
+        invalidate()
+        frappe.db.after_commit.add(invalidate)
