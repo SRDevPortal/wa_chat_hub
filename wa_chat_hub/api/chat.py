@@ -536,6 +536,7 @@ def _bounded_conversation_search_names(query: str, base_filters: dict, limit) ->
         from (
             select {fields_sql}
             from `tabChat Conversation` c
+            {conversation_access_sql_join()}
             where {" and ".join(f"({condition})" for condition in conditions)}
             order by c.`{order_field}` desc
             limit %(candidate_limit)s

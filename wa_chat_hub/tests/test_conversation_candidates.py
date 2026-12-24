@@ -44,6 +44,27 @@ class ConversationCandidateTests(TestCase):
                  patch.object(permissions, "crm_lead_permission_condition", return_value=condition):
                 self.assertEqual(permissions.conversation_access_sql_join(), "")
 
+    def test_search_filters_authorized_candidates_before_limit(self):
+        db = MagicMock()
+        db.exists.return_value = False
+        db.sql.return_value = ["CHAT-1"]
+        with (
+            patch.object(frappe, "db", db),
+            patch.object(frappe, "get_meta"),
+            patch.object(chat, "conversation_access_sql_join", return_value="JOIN candidates ON candidates.name=c.name"),
+            patch.object(chat, "conversation_access_sql_condition", return_value="original_permission"),
+            patch.object(chat, "_has_conversation_last_message_time", return_value=True),
+        ):
+            names = chat._bounded_conversation_search_names("Example", {"status": "Open"}, 10)
+        self.assertEqual(names, {"CHAT-1"})
+        query, values = db.sql.call_args.args
+        inner = query.split("limit %(candidate_limit)s")[0]
+        self.assertIn("JOIN candidates", inner)
+        self.assertIn("original_permission", inner)
+        self.assertIn("search_filter_0", inner)
+        self.assertEqual(values["search_filter_0"], "Open")
+        self.assertEqual(values["query"], "%Example%")
+
     def test_list_retains_original_permission_filter_and_bound_values(self):
         db = MagicMock()
         with patch.object(frappe, "db", db), \
