@@ -174,22 +174,13 @@ def transcribe_media(media_url: str, content_type: str = "Audio", channel_accoun
             content_type=content_type,
         )
         return transcript if _is_useful_transcript(transcript, content_type) else ""
+    except requests.HTTPError as exc:
+        # _post_transcription already logs the provider response. Relabelling
+        # identical bytes cannot convert an unsupported recording.
+        if exc.response is None:
+            frappe.log_error(frappe.get_traceback(), f"WA {content_type} Transcription Failed")
+        return ""
     except Exception:
-        if content_type == "Video" and not multimodal:
-            for fallback_mime in _video_transcription_fallback_mimes(upload_mime):
-                try:
-                    transcript = _post_transcription(
-                        endpoint=endpoint,
-                        provider=provider,
-                        model=model,
-                        filename=filename,
-                        media_bytes=media_bytes,
-                        mime_type=fallback_mime,
-                        content_type=content_type,
-                    )
-                    return transcript if _is_useful_transcript(transcript, content_type) else ""
-                except Exception:
-                    continue
         frappe.log_error(
             frappe.get_traceback()
             + "\n\n"
@@ -831,11 +822,6 @@ def _transcription_upload_mime(mime_type: str | None, filename: str, content_typ
         if normalized == "video/webm":
             return "audio/webm"
     return normalized or "application/octet-stream"
-
-
-def _video_transcription_fallback_mimes(primary_mime: str) -> list[str]:
-    fallbacks = ["audio/mp4", "video/mp4", "application/octet-stream"]
-    return [mime for mime in fallbacks if mime != primary_mime]
 
 
 def _default_mime_type(content_type: str) -> str:

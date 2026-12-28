@@ -229,15 +229,20 @@ def get_or_create_patient_conversation_for_channel_account(
 
 
 def get_or_create_contact_channel_profile(contact: str, channel_account: str, pipeline: str | None = None) -> str:
-    existing = safe_ai_get_value(
-        "Chat Contact Channel Profile",
-        {"contact": contact, "channel_account": channel_account},
-        "name",
-    )
+    profile_type = "Chat Contact Channel Profile"
+    filters = {"contact": contact, "channel_account": channel_account}
+    fields = ["name", "pipeline"]
+    existing = safe_ai_get_value(profile_type, filters, fields, as_dict=True)
+    if not existing:
+        # Serialize first creation on the existing contact, then use a current
+        # read to see a profile committed while waiting for the parent.
+        if not safe_ai_get_value("Chat Contact", contact, "name", for_update=True):
+            frappe.throw(_("Chat Contact no longer exists."))
+        existing = safe_ai_get_value(profile_type, filters, fields, as_dict=True, for_update=True)
     if existing:
-        if pipeline:
-            safe_ai_set_value("Chat Contact Channel Profile", existing, "pipeline", pipeline)
-        return existing
+        if pipeline and pipeline != existing.pipeline:
+            safe_ai_set_value("Chat Contact Channel Profile", existing.name, "pipeline", pipeline)
+        return existing.name
 
     doc = frappe.get_doc(
         {

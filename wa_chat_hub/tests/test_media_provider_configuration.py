@@ -110,6 +110,20 @@ class TestConfiguredMedia(TestCase):
         self.assertEqual(post.call_args.kwargs["data"]["model"], "speech-model")
         self.assertIn("file", post.call_args.kwargs["files"])
 
+    @patch.object(media.frappe, "log_error")
+    @patch.object(media.requests, "post")
+    @patch.object(media, "_prepare_transcription_upload", return_value={"content": b"video", "mime_type": "video/mp4", "filename": "v.mp4"})
+    @patch.object(media, "_get_audio_transcription_provider", return_value=provider(transcription_mode="Transcription API", transcription_model="speech"))
+    @patch.object(media, "_download_media", return_value={"content": b"video"})
+    def test_unsupported_video_only_sent_and_logged_once(self, download, get_provider, upload, post, log):
+        response = requests.Response()
+        response.status_code = 415
+        response._content = b"unsupported"
+        post.return_value = response
+        self.assertEqual(media.transcribe_media("https://media.test/v.mp4", "Video"), "")
+        post.assert_called_once()
+        log.assert_called_once()
+
     def test_no_hardcoded_transcription_model(self):
         with self.assertRaises(ValueError):
             media._audio_transcription_model(provider(transcription_mode="Transcription API"))

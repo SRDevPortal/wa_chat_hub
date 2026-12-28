@@ -223,11 +223,28 @@ class ScoringIntegrationTests(TestCase):
         schedule.assert_called_once_with("C")
 
     def test_each_event_gets_job_even_while_previous_job_is_running(self):
-        with patch.object(frappe, "enqueue") as enqueue:
-            lead_ai._schedule("C"); lead_ai._schedule("C")
+        from frappe.utils import CallbackManager
+        db = SimpleNamespace(before_commit=CallbackManager(), after_rollback=CallbackManager())
+        with patch.object(lead_ai, "frappe", SimpleNamespace(local=SimpleNamespace(db=db), enqueue=MagicMock())) as fake:
+            enqueue = fake.enqueue
+            lead_ai._schedule("C")
+            db.before_commit.run()  # the first job can only start after commit
+            lead_ai._schedule("C")
         first, second = [c.kwargs for c in enqueue.call_args_list]
         self.assertNotEqual(first["job_id"], second["job_id"])
         self.assertTrue(first["enqueue_after_commit"])
+
+    def test_only_same_conversation_in_one_transaction_is_coalesced(self):
+        from frappe.utils import CallbackManager
+        db = SimpleNamespace(before_commit=CallbackManager(), after_rollback=CallbackManager())
+        with patch.object(lead_ai, "frappe", SimpleNamespace(local=SimpleNamespace(db=db), enqueue=MagicMock())) as fake:
+            enqueue = fake.enqueue
+            for name in ("A", "A", "B"):
+                lead_ai._schedule(name)
+            db.before_commit.reset()
+            db.after_rollback.run()
+            lead_ai._schedule("A")
+        self.assertEqual([c.kwargs["conversation"] for c in enqueue.call_args_list], ["A", "B", "A"])
 
     def test_manual_link_change_schedules_but_unchanged_document_does_not(self):
         doc = MagicMock(name="C")

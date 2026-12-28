@@ -10,7 +10,7 @@ from wa_chat_hub.api.ai_bot import _remaining_batch_delay
 
 class WorkerQueueTests(TestCase):
     def test_default_and_opt_in_queue(self):
-        for conf, expected in (({}, 'short'), ({'wa_ai_queue':'wa_ai'}, 'wa_ai')):
+        for conf, expected in (({}, 'long'), ({'wa_ai_queue':'short'}, 'short'), ({'wa_ai_queue':'wa_ai'}, 'wa_ai')):
             with patch.object(frappe, 'local', SimpleNamespace(conf=conf)):
                 self.assertEqual(ai_queue(), expected)
 

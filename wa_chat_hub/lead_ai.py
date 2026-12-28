@@ -7,20 +7,37 @@ from typing import Any
 import frappe
 from uuid import uuid4
 
+from wa_chat_hub.job_queues import ai_queue
+
 
 def _schedule(conversation: str) -> bool:
     conversation = str(conversation or "").strip()
     if not conversation:
         return False
+    # Several hooks can request the same recomputation before commit. The
+    # job reads the final state. Never suppress a trigger in a later transaction.
+    db = getattr(frappe.local, "db", None)
+    pending = None
+    if db is not None:
+        pending = getattr(db, "_wa_pending_scores", None)
+        if pending is None:
+            pending = db._wa_pending_scores = set()
+        if conversation in pending:
+            return True
     frappe.enqueue(
         "wa_chat_hub.ai.lead_scoring.score_and_sync_conversation_job",
-        queue="short",
+        queue=ai_queue(),
         timeout=90,
         conversation=conversation,
         enqueue_after_commit=True,
         job_id=f"wa_policy_lead_score_{conversation}_{uuid4().hex}",
         deduplicate=False,
     )
+    if pending is not None:
+        if not pending:
+            db.before_commit.add(pending.clear)
+            db.after_rollback.add(pending.clear)
+        pending.add(conversation)
     return True
 
 

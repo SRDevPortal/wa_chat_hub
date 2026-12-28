@@ -3,11 +3,13 @@ import hashlib
 import re
 import secrets
 import time
+from contextvars import ContextVar
 from difflib import SequenceMatcher
 from types import SimpleNamespace
 
 import frappe
 import requests
+from redis.exceptions import LockNotOwnedError
 from frappe.utils import add_to_date, cint, get_datetime
 from frappe.utils.background_jobs import enqueue
 from frappe.utils.response import json_handler
@@ -78,10 +80,21 @@ DEFAULT_TEXT_AUTOPILOT_REPLY_DELAY_SECONDS = 3
 DEFAULT_MEDIA_AUTOPILOT_REPLY_DELAY_SECONDS = 15
 AUTOPILOT_BATCH_LOCK_TIMEOUT = 180
 AUTOPILOT_BATCH_LOCK_LEASE_SECONDS = 900
+_batch_lease = ContextVar("wa_autopilot_batch_lease", default=None)
+
+
 AUTOPILOT_BATCH_LOOKBACK_MINUTES = 15
 AUTOPILOT_MEDIA_BURST_LOOKBACK_MINUTES = 10
 AUTOPILOT_MEDIA_BURST_GAP_SECONDS = 90
 AUTOPILOT_MEDIA_SETTLE_SECONDS = 5
+
+
+def _renew_batch_lease():
+    # Redis checks the owner token atomically. A stale worker must not send
+    # after another worker has taken ownership of the conversation.
+    lease = _batch_lease.get()
+    if lease is not None:
+        lease.reacquire()
 
 
 def _log_ai_timing(event: str, **fields) -> None:
@@ -156,10 +169,15 @@ def schedule_autopilot_for_message(message_name: str) -> None:
         return
 
     try:
+        queue = ai_queue()
+        # The long queue otherwise inherits a 1500-second timeout. Retain
+        # the existing 300-second limit without overriding custom workers.
+        timeout = 300 if queue == "long" else None
         if _autopilot_batching_enabled(settings):
             enqueue(
                 "wa_chat_hub.api.ai_bot.process_conversation",
-                queue=ai_queue(),
+                queue=queue,
+                timeout=timeout,
                 conversation=doc.conversation,
                 trigger_message_id=message_name,
                 enqueue_after_commit=True,
@@ -176,14 +194,15 @@ def schedule_autopilot_for_message(message_name: str) -> None:
                 message=message_name,
                 conversation=getattr(doc, "conversation", None),
                 content_type=getattr(doc, "content_type", None) or "Text",
-                queue=ai_queue(),
+                queue=queue,
                 mode="conversation_batch",
             )
             return
 
         enqueue(
             "wa_chat_hub.api.ai_bot.process_message",
-            queue=ai_queue(),
+            queue=queue,
+            timeout=timeout,
             message_id=message_name,
             enqueue_after_commit=True,
             now=False,
@@ -195,7 +214,7 @@ def schedule_autopilot_for_message(message_name: str) -> None:
             message=message_name,
             conversation=getattr(doc, "conversation", None),
             content_type=getattr(doc, "content_type", None) or "Text",
-            queue=ai_queue(),
+            queue=queue,
         )
     except Exception:
         frappe.log_error(frappe.get_traceback(), "WA AI Autopilot Enqueue Failed")
@@ -239,7 +258,7 @@ def process_conversation(conversation: str, trigger_message_id: str | None = Non
         cache.make_key(_autopilot_batch_lock_name(conversation)),
         timeout=AUTOPILOT_BATCH_LOCK_LEASE_SECONDS,
         blocking_timeout=AUTOPILOT_BATCH_LOCK_TIMEOUT,
-    ):
+    ) as lease:
         # Waiting workers may still hold a snapshot from before another worker
         # sent its reply. These batch-selection reads have no pending writes.
         _refresh_autopilot_batch_snapshot()
@@ -275,7 +294,11 @@ def process_conversation(conversation: str, trigger_message_id: str | None = Non
                 waited_sec=total_wait,
             )
 
-        return process_message(msg_doc.name, skip_batch_wait=True)
+        token = _batch_lease.set(lease)
+        try:
+            return process_message(msg_doc.name, skip_batch_wait=True)
+        finally:
+            _batch_lease.reset(token)
 
 
 def process_message(message_id, skip_batch_wait: bool = False):
@@ -693,6 +716,8 @@ def process_message(message_id, skip_batch_wait: bool = False):
                 total_sec=elapsed(total_started),
             )
             return
+        except LockNotOwnedError:
+            raise
         except Exception as e:
             _log_ai_timing(
                 "provider_failed",
@@ -979,6 +1004,7 @@ def _deliver_or_draft_ai_reply(
             reason="near_duplicate_reply",
         )
         return ""
+    _renew_batch_lease()
     if _should_auto_send(settings):
         _deliver_ai_reply(conversation, response_text)
         return "auto_send"
@@ -1784,6 +1810,7 @@ def _deliver_ai_template_reply(
         getattr(frappe.local, "wa_ai_reply_to_message", None)
         or getattr(frappe.flags, "wa_ai_reply_to_message", None)
     )
+    _renew_batch_lease()
     outbound = send_interakt_template_message(conversation, template)
     append_message(
         {

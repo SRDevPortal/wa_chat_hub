@@ -346,10 +346,8 @@ class TestMessagingWindowPerformance(TestCase):
 
 
 class TestLeadScoringWrites(TestCase):
-    @patch("wa_chat_hub.ai.lead_scoring.with_db_lock_retry")
     @patch("wa_chat_hub.ai.lead_scoring.assert_ai_doctype_permission")
-    def test_score_update_is_conditional(self, assert_permission, retry):
-        retry.side_effect = lambda _label, action: action()
+    def test_score_update_is_conditional(self, assert_permission):
         result = ScoreResult(75, "Hot", "Hindi", "test")
 
         with patch.object(frappe.db, "sql") as sql:
