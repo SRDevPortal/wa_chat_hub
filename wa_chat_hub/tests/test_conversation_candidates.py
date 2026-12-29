@@ -31,10 +31,11 @@ class ConversationCandidateTests(TestCase):
              patch.object(permissions, "has_unrestricted_chat_access", return_value=False), \
              patch.object(permissions, "crm_lead_permission_condition", return_value=condition), \
              patch.object(frappe, "db", MagicMock()):
-            sql = permissions.conversation_access_sql_join()
-        self.assertEqual(sql.count(condition), 2)
+            sql = permissions.conversation_access_sql_source()
+        self.assertEqual(sql.count(condition), 3)
         self.assertIn(" UNION ", sql)
-        self.assertIn("IN ('CRM Lead', 'Lead')", sql)
+        for doctype in ("CRM Lead", "Lead"):
+            self.assertIn(f"wa_link.linked_reference_doctype = '{doctype}'", sql)
         self.assertIn("wa_access.name = c.name", sql)
 
     def test_no_permission_and_unrestricted_leave_original_predicate_in_charge(self):
@@ -42,7 +43,7 @@ class ConversationCandidateTests(TestCase):
             with patch.object(permissions, "_user", return_value="agent"), \
                  patch.object(permissions, "has_unrestricted_chat_access", return_value=unrestricted), \
                  patch.object(permissions, "crm_lead_permission_condition", return_value=condition):
-                self.assertEqual(permissions.conversation_access_sql_join(), "")
+                self.assertEqual(permissions.conversation_access_sql_source(), "`tabChat Conversation` c")
 
     def test_search_filters_authorized_candidates_before_limit(self):
         db = MagicMock()
@@ -51,7 +52,7 @@ class ConversationCandidateTests(TestCase):
         with (
             patch.object(frappe, "db", db),
             patch.object(frappe, "get_meta"),
-            patch.object(chat, "conversation_access_sql_join", return_value="JOIN candidates ON candidates.name=c.name"),
+            patch.object(chat, "conversation_access_sql_source", return_value="candidates JOIN conversations c ON candidates.name=c.name"),
             patch.object(chat, "conversation_access_sql_condition", return_value="original_permission"),
             patch.object(chat, "_has_conversation_last_message_time", return_value=True),
         ):
@@ -59,7 +60,7 @@ class ConversationCandidateTests(TestCase):
         self.assertEqual(names, {"CHAT-1"})
         query, values = db.sql.call_args.args
         inner = query.split("limit %(candidate_limit)s")[0]
-        self.assertIn("JOIN candidates", inner)
+        self.assertIn("JOIN conversations c", inner)
         self.assertIn("original_permission", inner)
         self.assertIn("search_filter_0", inner)
         self.assertEqual(values["search_filter_0"], "Open")
@@ -68,13 +69,53 @@ class ConversationCandidateTests(TestCase):
     def test_list_retains_original_permission_filter_and_bound_values(self):
         db = MagicMock()
         with patch.object(frappe, "db", db), \
-             patch.object(chat, "conversation_access_sql_join", return_value="JOIN candidates wa_access ON wa_access.name=c.name"), \
+             patch.object(chat, "conversation_access_sql_source", return_value="candidates wa_access JOIN conversations c ON wa_access.name=c.name"), \
              patch.object(chat, "conversation_access_sql_condition", return_value="original_permission"), \
              patch.object(chat, "_has_conversation_last_message_time", return_value=True):
             chat._conversation_sql_rows({"status": "Open"}, 20)
         query, values = db.sql.call_args.args
         self.assertIn("original_permission", query)
-        self.assertIn("JOIN candidates", query)
+        self.assertIn("JOIN conversations c", query)
         self.assertNotIn("'Open'", query)
         self.assertEqual(values["filter_0"], "Open")
-        self.assertEqual(values["limit"], 100)
+        self.assertEqual(values["limit"], 20)
+        self.assertLess(query.index("original_permission"), query.index("limit %(limit)s"))
+        self.assertLess(query.index("limit %(limit)s"), query.index("inner join `tabChat Conversation`"))
+        self.assertEqual(query.count("order by c.`last_message_time` desc, c.`name` desc"), 2)
+
+    def test_mariadb_uses_candidate_ids_before_fetching_conversations(self):
+        db = MagicMock(db_type="mariadb")
+        with (patch.object(permissions, "_user", return_value="agent"),
+              patch.object(permissions, "has_unrestricted_chat_access", return_value=False),
+              patch.object(permissions, "crm_lead_permission_condition", return_value="allowed"),
+              patch.object(frappe, "db", db)):
+            sql = permissions.conversation_access_sql_source()
+        self.assertIn("wa_access STRAIGHT_JOIN `tabChat Conversation` c ON wa_access.name = c.name", sql)
+        self.assertNotIn("UNION ALL", sql)
+
+    def test_search_stops_only_after_enough_permitted_rows(self):
+        rows = [{"linked_crm_lead": key} for key in ["deny", "ok", "deny", "ok", "extra"]]
+        with (patch.object(permissions, "_user", return_value="agent"),
+              patch.object(permissions, "has_unrestricted_chat_access", return_value=False),
+              patch.object(permissions, "can_read_crm_lead", side_effect=[False, True]) as check):
+            self.assertEqual(chat._limit_visible_rows(rows, 2), [rows[1], rows[3]])
+            self.assertEqual(check.call_count, 2)
+        with (patch.object(permissions, "_user", return_value="manager"),
+              patch.object(permissions, "has_unrestricted_chat_access", return_value=True)):
+            self.assertEqual(chat._limit_visible_rows(rows, 2), rows[:2])
+
+    def test_legacy_schema_and_scoped_filters_stay_inside_page(self):
+        db = MagicMock()
+        with (patch.object(frappe, "db", db),
+              patch.object(chat, "conversation_access_sql_source", return_value="`tabChat Conversation` c"),
+              patch.object(chat, "conversation_access_sql_condition", return_value="1=0"),
+              patch.object(chat, "_has_conversation_last_message_time", return_value=False)):
+            chat._conversation_sql_rows({"linked_reference_doctype": ["in", ["CRM Lead", "Lead"]]}, 9999)
+        query, values = db.sql.call_args.args
+        page = query.split("limit %(limit)s")[0]
+        self.assertIn("1=0", page)
+        self.assertIn("c.`linked_reference_doctype` in %(filter_0)s", page)
+        self.assertEqual(values["filter_0"], ("CRM Lead", "Lead"))
+        self.assertEqual(values["limit"], 500)
+        self.assertIn("order by c.`modified` desc", page)
+        self.assertNotIn("last_message_time", query)

@@ -144,10 +144,10 @@ def ensure_can_read_conversation(conversation_or_row, user: str | None = None) -
         frappe.throw(_("Not permitted to access this WhatsApp conversation"), frappe.PermissionError)
 
 
-def filter_accessible_conversation_rows(rows: list, user: str | None = None) -> list:
+def filter_accessible_conversation_rows(rows: list, user: str | None = None, *, limit: int | None = None) -> list:
     user = _user(user)
     if has_unrestricted_chat_access(user):
-        return rows
+        return rows if limit is None else rows[:limit]
 
     lead_access_cache: dict[str, bool] = {}
     visible = []
@@ -159,6 +159,8 @@ def filter_accessible_conversation_rows(rows: list, user: str | None = None) -> 
             lead_access_cache[lead_name] = can_read_crm_lead(lead_name, user=user)
         if lead_access_cache[lead_name]:
             visible.append(row)
+            if limit is not None and len(visible) >= limit:
+                break
     return visible
 
 
@@ -215,20 +217,19 @@ def conversation_access_sql_condition(conversation_alias: str = "c", user: str |
 
 
 
-def conversation_access_sql_join() -> str:
-    """Build authorized candidates from lead links for the conversation list.
+def conversation_access_sql_source() -> str:
+    """Start restricted lists with distinct permitted IDs, then fetch by primary key.
 
-    UNION materializes distinct conversation names so the optimizer can start
-    with the agent's leads instead of testing two correlated EXISTS clauses
-    against every conversation. The caller retains its original permission
-    predicate and per-document checks as well.
+    Callers still apply conversation_access_sql_condition before ordering or limiting.
     """
+    table = "`tabChat Conversation` c"
     user = _user()
     if has_unrestricted_chat_access(user):
-        return ""
+        return table
     lead_condition = crm_lead_permission_condition(user, alias="wa_lead")
     if not lead_condition or lead_condition == "1=0":
-        return ""
+        return table
+
     branches = []
     if frappe.db.has_column("Chat Conversation", "linked_crm_lead"):
         branches.append(f"""
@@ -240,20 +241,23 @@ def conversation_access_sql_join() -> str:
     if frappe.db.has_column("Chat Conversation", "linked_reference_doctype") and frappe.db.has_column(
         "Chat Conversation", "linked_reference_name"
     ):
-        branches.append(f"""
-            SELECT wa_link.name FROM `tabCRM Lead` wa_lead
-            INNER JOIN `tabChat Conversation` wa_link
-                ON wa_link.linked_reference_name = wa_lead.name
-            WHERE wa_link.linked_reference_doctype IN ('CRM Lead', 'Lead')
-                AND wa_link.linked_reference_name != '' AND ({lead_condition})
-        """)
+        # Equality on the first part of (doctype, name) permits an indexed
+        # lookup on both columns. IN can scan the whole CRM Lead range.
+        for doctype in ("CRM Lead", "Lead"):
+            branches.append(f"""
+                SELECT wa_link.name FROM `tabCRM Lead` wa_lead
+                INNER JOIN `tabChat Conversation` wa_link
+                    ON wa_link.linked_reference_name = wa_lead.name
+                WHERE wa_link.linked_reference_doctype = '{doctype}'
+                    AND wa_link.linked_reference_name != '' AND ({lead_condition})
+            """)
     if not branches:
-        return ""
-    # DISTINCT also on one-branch schemas prevents derived-table merging.
+        return table
     candidates = " UNION ".join(branches)
     if len(branches) == 1:
         candidates = candidates.replace("SELECT wa_link.name", "SELECT DISTINCT wa_link.name", 1)
-    return f"INNER JOIN ({candidates}) wa_access ON wa_access.name = c.name"
+    join = "STRAIGHT_JOIN" if frappe.db.db_type == "mariadb" else "INNER JOIN"
+    return f"({candidates}) wa_access {join} {table} ON wa_access.name = c.name"
 
 
 def chat_conversation_pqc(user: str | None = None) -> str:

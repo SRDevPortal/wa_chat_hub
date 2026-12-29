@@ -148,6 +148,7 @@
   },
   {
    "fieldname": "last_message_time",
+   "search_index": 1,
    "fieldtype": "Datetime",
    "in_list_view": 1,
    "label": "Last Message Time",

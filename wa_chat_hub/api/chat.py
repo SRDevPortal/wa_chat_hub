@@ -18,7 +18,7 @@ from wa_chat_hub.messaging.attribution import get_conversation_attribution
 from wa_chat_hub.messaging.crm_lead_meta import CONVERSATION_TO_LEAD
 from wa_chat_hub.messaging.windows import get_messaging_window_state
 from wa_chat_hub.permissions import can_read_crm_lead
-from wa_chat_hub.permissions import conversation_access_sql_condition, conversation_access_sql_join
+from wa_chat_hub.permissions import conversation_access_sql_condition, conversation_access_sql_source
 from wa_chat_hub.permissions import ensure_can_read_conversation
 from wa_chat_hub.permissions import filter_accessible_conversation_rows
 from wa_chat_hub.permissions import filter_accessible_reference_names
@@ -234,7 +234,7 @@ def _conversation_fetch_limit(limit) -> int:
 
 def _conversation_sql_rows(filters: dict, limit) -> list:
     conditions = [conversation_access_sql_condition("c")]
-    values = {"limit": _conversation_fetch_limit(limit)}
+    values = {"limit": _as_int(limit)}
 
     for index, (fieldname, value) in enumerate((filters or {}).items()):
         param = f"filter_{index}"
@@ -258,11 +258,15 @@ def _conversation_sql_rows(filters: dict, limit) -> list:
     return frappe.db.sql(
         f"""
         select {fields}
-        from `tabChat Conversation` c
-        {conversation_access_sql_join()}
-        where {" and ".join(f"({condition})" for condition in conditions)}
-        order by {order_expression} desc
-        limit %(limit)s
+        from (
+            select c.`name`
+            from {conversation_access_sql_source()}
+            where {" and ".join(f"({condition})" for condition in conditions)}
+            order by {order_expression} desc, c.`name` desc
+            limit %(limit)s
+        ) page_ids
+        inner join `tabChat Conversation` c on c.name = page_ids.name
+        order by {order_expression} desc, c.`name` desc
         """,
         values,
         as_dict=True,
@@ -270,7 +274,7 @@ def _conversation_sql_rows(filters: dict, limit) -> list:
 
 
 def _limit_visible_rows(rows: list, limit) -> list:
-    return filter_accessible_conversation_rows(rows)[: _as_int(limit)]
+    return filter_accessible_conversation_rows(rows, limit=_as_int(limit))
 
 
 def _enrich_conversation_rows(rows: list) -> list:
@@ -284,7 +288,7 @@ def _enrich_conversation_rows(rows: list) -> list:
     if contact_names:
         for contact in frappe.get_all(
             "Chat Contact",
-            filters={"name": ["in", contact_names]},
+            filters={"name": ["in", list(dict.fromkeys(contact_names))]},
             fields=["name", "display_name", "phone_number"],
         ):
             contacts[contact.name] = contact
@@ -466,21 +470,8 @@ def _bounded_conversation_search_names(query: str, base_filters: dict, limit) ->
             values[param] = value
 
     conversation_meta = frappe.get_meta("Chat Conversation")
-    candidate_fields = [
-        "name",
-        "contact",
-        "linked_reference_doctype",
-        "linked_reference_name",
-        "last_message_preview",
-        "channel_account",
-        "modified",
-    ]
-    if conversation_meta.has_field("linked_crm_lead"):
-        candidate_fields.append("linked_crm_lead")
-    if _has_conversation_last_message_time():
-        candidate_fields.append("last_message_time")
-
-    order_field = "last_message_time" if "last_message_time" in candidate_fields else "modified"
+    has_lead = conversation_meta.has_field("linked_crm_lead")
+    order_field = "last_message_time" if _has_conversation_last_message_time() else "modified"
     search_conditions = [
         "recent.`name` like %(query)s",
         "recent.`linked_reference_name` like %(query)s",
@@ -492,7 +483,7 @@ def _bounded_conversation_search_names(query: str, base_filters: dict, limit) ->
     ]
     joins = ["left join `tabChat Contact` contact on contact.`name` = recent.`contact`"]
 
-    if "linked_crm_lead" in candidate_fields:
+    if has_lead:
         search_conditions.append("recent.`linked_crm_lead` like %(query)s")
 
     if frappe.db.exists("DocType", "CRM Lead"):
@@ -502,7 +493,7 @@ def _bounded_conversation_search_names(query: str, base_filters: dict, limit) ->
             "lead.`name` = coalesce(nullif(recent.`linked_crm_lead`, ''), "
             "case when recent.`linked_reference_doctype` in ('CRM Lead', 'Lead') "
             "then recent.`linked_reference_name` end)"
-            if "linked_crm_lead" in candidate_fields
+            if has_lead
             else "left join `tabCRM Lead` lead on "
             "recent.`linked_reference_doctype` in ('CRM Lead', 'Lead') "
             "and lead.`name` = recent.`linked_reference_name`"
@@ -529,21 +520,20 @@ def _bounded_conversation_search_names(query: str, base_filters: dict, limit) ->
             if fieldname == "name" or patient_meta.has_field(fieldname):
                 search_conditions.append(f"patient.`{fieldname}` like %(query)s")
 
-    fields_sql = ", ".join(f"c.`{fieldname}`" for fieldname in candidate_fields)
     rows = frappe.db.sql(
         f"""
         select recent.`name`
         from (
-            select {fields_sql}
-            from `tabChat Conversation` c
-            {conversation_access_sql_join()}
+            select c.`name`
+            from {conversation_access_sql_source()}
             where {" and ".join(f"({condition})" for condition in conditions)}
-            order by c.`{order_field}` desc
+            order by c.`{order_field}` desc, c.`name` desc
             limit %(candidate_limit)s
-        ) recent
+        ) page_ids
+        inner join `tabChat Conversation` recent on recent.name = page_ids.name
         {" ".join(joins)}
         where {" or ".join(f"({condition})" for condition in search_conditions)}
-        order by recent.`{order_field}` desc
+        order by recent.`{order_field}` desc, recent.`name` desc
         limit %(result_limit)s
         """,
         values,
