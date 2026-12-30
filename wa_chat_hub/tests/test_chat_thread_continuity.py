@@ -145,8 +145,8 @@ class TestChatThreadContinuity(TestCase):
         with (
             patch("vobiz_click_to_call.api.console._ensure_whatsapp_conversation_read"),
             patch("vobiz_click_to_call.api.console._whatsapp_messages_page", return_value={}),
-            patch("wa_chat_hub.interakt.templates_api.resolve_approved_template", side_effect=lambda account, template: template),
-            patch("wa_chat_hub.outbound.send_interakt_template_message", return_value={"provider_message_id": uuid4().hex, "delivery_status": "Sent"}) as send,
+            patch("wa_chat_hub.interakt.template_selection.get_chat_templates", return_value=[{"name": "test_template", "language_code": "en"}]),
+            patch("wa_chat_hub.outbound.send_interakt_template_message", return_value={"sent": True, "provider_message_id": uuid4().hex, "delivery_status": "Sent"}) as send,
         ):
             result = send_whatsapp_template(conversation, "test_template")
         self.assertEqual(send.call_args.args[0], conversation)

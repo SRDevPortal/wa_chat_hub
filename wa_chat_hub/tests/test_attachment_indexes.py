@@ -93,3 +93,17 @@ class TestAttachmentIndexes(TestCase):
         self.db.sql_ddl.side_effect = None
         with self.assertRaisesRegex(RuntimeError, "not found"):
             indexes.ensure_attachment_index()
+
+
+class OCRIndexTests(TestCase):
+    def test_review_is_read_only_and_reuses_matching_index(self):
+        db = MagicMock(db_type="mariadb")
+        with patch.object(indexes.frappe, "db", db), patch.object(indexes, "_indexes") as catalog:
+            catalog.return_value = {}
+            self.assertEqual(indexes.review_ocr()["status"], "planned")
+            catalog.return_value = {"existing": index_rows(
+                "existing", ("lead", "conversation", "file", "modified", "name")
+            )}
+            self.assertEqual(indexes.review_ocr(True)["index"], "existing")
+            catalog.assert_called_with("tabWA Lead OCR Result")
+            db.sql.assert_not_called()

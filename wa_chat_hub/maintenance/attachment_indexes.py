@@ -10,12 +10,12 @@ INDEX_NAME = "idx_chat_message_attachment_modified"
 FIELDS = ("attachment_file", "modified")
 
 
-def _indexes() -> dict:
+def _indexes(table=TABLE) -> dict:
     rows = frappe.db.sql(
         """SELECT * FROM information_schema.STATISTICS
         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s
         ORDER BY INDEX_NAME, SEQ_IN_INDEX""",
-        (TABLE,),
+        (table,),
         as_dict=True,
     )
     indexes = {}
@@ -24,10 +24,10 @@ def _indexes() -> dict:
     return indexes
 
 
-def _equivalent_index(indexes: dict) -> str | None:
+def _equivalent_index(indexes: dict, fields=FIELDS) -> str | None:
     for name, columns in indexes.items():
-        leading = columns[: len(FIELDS)]
-        if tuple(row["COLUMN_NAME"] for row in leading) != FIELDS:
+        leading = columns[: len(fields)]
+        if tuple(row["COLUMN_NAME"] for row in leading) != fields:
             continue
         if any(
             row.get("SUB_PART") is not None
@@ -70,3 +70,27 @@ def ensure_attachment_index() -> dict:
     if not _equivalent_index(_indexes()):
         raise RuntimeError("Attachment index was not found after online DDL")
     return {"status": "created", "index": INDEX_NAME}
+
+
+def review_ocr(apply=False):
+    """Cover OCR result lookups by lead, conversation and attachment, newest first."""
+    if type(apply) is not bool or frappe.db.db_type != "mariadb":
+        raise ValueError("Requires MariaDB and boolean apply")
+    table = "tabWA Lead OCR Result"
+    fields = ("lead", "conversation", "file", "modified")
+    name = "idx_wa_ocr_lead_conversation_file"
+    if not frappe.db.table_exists("WA Lead OCR Result"):
+        return {"status": "table_absent"}
+    indexes = _indexes(table)
+    if existing := _equivalent_index(indexes, fields):
+        return {"status": "already_present", "index": existing}
+    if name in indexes:
+        raise ValueError("Unexpected OCR index definition")
+    if not apply:
+        return {"status": "planned"}
+    frappe.db.sql("""ALTER TABLE `tabWA Lead OCR Result` WAIT 5
+        ADD INDEX `idx_wa_ocr_lead_conversation_file` (`lead`, `conversation`, `file`, `modified`),
+        ALGORITHM=INPLACE, LOCK=NONE""")
+    if not _equivalent_index(_indexes(table), fields):
+        raise RuntimeError("Could not verify OCR index")
+    return {"status": "created", "index": name}
